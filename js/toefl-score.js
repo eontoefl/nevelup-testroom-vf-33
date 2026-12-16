@@ -27,6 +27,9 @@ let toeflChartInstance = null;
 // 목표 = Overall(항상) + 섹션 0~4개. 커트라인/다음목표 둘 다 이 객체 형태.
 let toeflCutoff = {};         // 커트라인 (관리자 입력): {overall?, reading?, listening?, writing?, speaking?}
 let toeflWish = {};           // 다음 목표 (학생 입력): 같은 형태
+let toeflApp = null;          // 신청서의 목표 칸 + 신청 당시 점수 (목표 판정 입력. 규칙은 js/target-goal.js)
+let toeflGoalChoice = null;   // 목표를 넘긴 뒤 학생이 고른 답: null(아직) | 'continue'(더 할래요) | 'finish'(마무리)
+var TOEFL_CHOICE_COL = 'target_goal_choice';
 let toeflDeadline = null;     // 응시 마지노선 Date (없으면 null)
 let toeflHiliteMetric = null; // 체크리스트에서 눌러 강조 중인 섹션 키 (없으면 null)
 let toeflCelebrateIdx = -1;   // 축하 대상 Overall 점 인덱스 (저장 이미지에도 표시)
@@ -81,6 +84,18 @@ function toeflWishOverallValid() {
     return toeflWish.overall <= 6;
 }
 
+/** 수강 중 흐름: 지금 어느 단계인가 (규칙은 js/target-goal.js 의 targetGoal.progress 한 곳) */
+function toeflProgress() {
+    var latest = null;
+    if (toeflScores.length) {
+        latest = {};
+        TOEFL_METRICS.forEach(function(m) { latest[m.key] = toeflLatestScore(m.key); });
+    }
+    return targetGoal.progress(toeflApp || {}, latest, toeflGoalChoice);
+}
+/** 학생이 정한 목표의 이름: 커트라인이 있으면 "다음 목표", 없으면 그냥 "목표" */
+function toeflWishLabel() { return toeflHasGoal(toeflCutoff) ? '다음 목표' : '목표'; }
+
 // ================================================
 // 데이터 로드
 // ================================================
@@ -117,12 +132,17 @@ async function loadToeflScores() {
 async function loadToeflTarget() {
     toeflCutoff = {};
     toeflWish = {};
+    toeflApp = null;
+    toeflGoalChoice = null;
     toeflDeadline = null;
     if (!mpUser || !mpUser.applicationId) return;
     // 마감/커트라인/Overall 다음목표는 항상 존재하는 컬럼.
     var baseCols = 'no_target_score,submission_deadline,' +
         'target_cutoff_new,target_reading_new,target_listening_new,target_writing_new,target_speaking_new,' +
-        'target_wish_new';
+        'target_wish_new,' +
+        // 신청 당시 점수: 신청 때 이미 넘긴 목표는 축하하지 않기 위해 읽는다
+        'has_toefl_score,score_total_new,score_total_old,' +
+        'score_reading_new,score_listening_new,score_writing_new,score_speaking_new';
     // 섹션 다음목표 컬럼은 마이그레이션 이후에만 존재.
     // supabaseSelect는 400에서 throw하지 않고 []를 반환하므로, base 조회를 신뢰 소스로 쓰고
     // 섹션 컬럼은 별도 조회해서 있으면 병합한다. (배포 순서 무관하게 마이페이지가 깨지지 않도록)
@@ -141,6 +161,12 @@ async function loadToeflTarget() {
             r.target_wish_writing = secRows[0].target_wish_writing;
             r.target_wish_speaking = secRows[0].target_wish_speaking;
         }
+        // 학생이 고른 답 칸도 나중에 추가되는 칸이라 따로 읽는다 (칸이 없으면 [] → 아직 안 고름)
+        var choiceRows = await supabaseSelect('applications',
+            'id=eq.' + mpUser.applicationId + '&select=' + TOEFL_CHOICE_COL);
+        var choiceVal = (choiceRows && choiceRows.length) ? choiceRows[0][TOEFL_CHOICE_COL] : null;
+        toeflGoalChoice = (choiceVal === 'continue' || choiceVal === 'finish') ? choiceVal : null;
+        toeflApp = r;
         // 커트라인 (관리자 입력, no_target_score면 무시)
         if (!r.no_target_score) {
             _setGoalVal(toeflCutoff, 'overall', r.target_cutoff_new);
@@ -225,61 +251,82 @@ function renderToeflCoach() {
     var wishSetBtn = '<button class="toefl-coach-btn" onclick="openToeflWishModal()">' +
         '<i class="fa-solid fa-bullseye"></i> 다음 목표 설정하기</button>';
     var wishEditBtn = '<button class="toefl-coach-btn toefl-coach-btn-ghost" onclick="openToeflWishModal()">' +
-        '<i class="fa-solid fa-pen"></i> 다음 목표 수정</button>';
+        '<i class="fa-solid fa-pen"></i> ' + toeflWishLabel() + ' 수정</button>';
 
-    var cutoffMet = toeflHasGoal(toeflCutoff) && toeflGoalMet(toeflCutoff);
+    var prog = toeflProgress();
+    var hasCut = toeflHasGoal(toeflCutoff);
 
-    // ── 커트라인(Overall+섹션 전부) 달성 이후: 다음 목표 흐름 ──
-    if (cutoffMet) {
-        var wishSet = toeflWishOverallValid();
-        var wishMet = wishSet && toeflGoalMet(toeflWish);
+    // ── 학생이 마무리를 고름. 후기 안내는 여기서만 한다 ──
+    if (prog.step === 'finish') {
+        var againBtn = '<button class="toefl-coach-btn toefl-coach-btn-ghost" onclick="openToeflWishModal()">' +
+            '<i class="fa-solid fa-bullseye"></i> 다시 도전해볼래요</button>';
+        el.innerHTML = buildCoachBox('success',
+            '🎉 수고하셨어요!',
+            '목표를 이루고 마무리하셨어요. 그래프를 저장해서 후기에 올려주시면 좋아요. ' +
+            '후기를 남기신 뒤 카톡으로 알려주시면 정산을 도와드려요.' +
+            '<div class="toefl-wish-editline">' + againBtn + '</div>',
+            saveBtn);
+        return;
+    }
 
-        // ④ 다음 목표까지 전부 달성
-        if (wishSet && wishMet) {
-            el.innerHTML = buildCoachBox('success',
-                '🎉 다음 목표 달성!',
-                '커트라인을 넘어 스스로 세운 목표까지 이뤘어요. 대단해요! ' +
-                '그래프를 저장해서 후기에 올려주시면 좋아요. 더 높이 가보고 싶다면 목표를 다시 세워도 좋아요.',
-                saveBtn + ' ' + wishEditBtn);
-            return;
-        }
-
-        // ③ 다음 목표 설정됨, 아직 미달 (세부 남은 항목은 목표 현황에서)
-        if (wishSet) {
-            var wo = toeflWish.overall;
-            var curOv = toeflLatestScore('overall');
-            var leftOv = (curOv != null) ? Math.round((wo - curOv) * 10) / 10 : null;
-            // Overall이 아직 남았으면 원래 문구("N 남았어요"), Overall은 넘고 섹션만 남았으면 대체 문구
-            var title3 = (leftOv != null && leftOv > 0)
-                ? '🎯 다음 목표 ' + wo.toFixed(1) + '까지 ' + leftOv.toFixed(1) + ' 남았어요'
-                : '🎯 다음 목표를 향해 가는 중';
-            var hasSecWish = toeflGoalItems(toeflWish).length > 1;
-            var secHint = hasSecWish
-                ? ' <span class="toefl-coach-hint">남은 항목은 아래 <strong>목표 현황</strong>에서 확인하세요.</span>'
-                : '';
-            el.innerHTML = buildCoachBox('info',
-                title3,
-                '커트라인은 이미 넘었어요. 이제 스스로 세운 목표를 향해 가는 중이에요. ' + buildToeflGoNext() +
-                secHint +
-                '<div class="toefl-wish-editline">' + wishEditBtn + '</div>',
-                null);
-            return;
-        }
-
-        // ② 다음 목표 미설정 → 좌(축하) / 우(도전 권유) 분할
+    // ── 수강 중에 목표를 넘김 → 축하 + "마무리 / 더 할래요" (다음 목표를 넘겨도 같은 흐름) ──
+    if (prog.step === 'celebrate') {
+        var doneTitle = (prog.reached.kind === 'cutoff') ? '🎉 커트라인 달성!' : '🎉 ' + toeflWishLabel() + ' 달성!';
+        var finishBtn = '<button class="toefl-coach-btn" id="toeflFinishBtn" onclick="chooseToeflFinish()">' +
+            '<i class="fa-solid fa-flag-checkered"></i> 여기서 마무리할게요</button>';
+        var moreBtn = '<button class="toefl-coach-btn" onclick="openToeflWishModal()">' +
+            '<i class="fa-solid fa-bullseye"></i> 더 할래요</button>';
+        var canGoHigher = _toeflWishFloor('overall') < 6.0;   // 이미 6.0이면 더 높은 목표가 없다
         el.innerHTML =
             '<div class="toefl-coach toefl-coach-success toefl-coach-split">' +
                 '<div class="toefl-coach-split-col toefl-coach-split-main">' +
-                    '<div class="toefl-coach-title">🎉 커트라인 달성!</div>' +
-                    '<div class="toefl-coach-body">정말 고생하셨어요. 그래프를 저장해서 후기에 올려주시면 좋아요.</div>' +
-                    '<div class="toefl-coach-split-foot">' + saveBtn + '</div>' +
+                    '<div class="toefl-coach-title">' + doneTitle + '</div>' +
+                    '<div class="toefl-coach-body">정말 고생하셨어요. ' +
+                        (canGoHigher ? '여기서 마무리할지, 더 높이 가볼지 골라주세요.' : '최고 점수까지 오셨어요!') + '</div>' +
+                    '<div class="toefl-coach-split-foot">' + finishBtn + '</div>' +
                 '</div>' +
-                '<div class="toefl-coach-split-col toefl-coach-split-aside">' +
-                    '<div class="toefl-coach-aside-title">더 높이 가볼까요?</div>' +
-                    '<div class="toefl-coach-aside-body"><strong>다음 목표</strong>를 정해 한 번 더 도전!</div>' +
-                    '<div class="toefl-coach-split-foot">' + wishSetBtn + '</div>' +
-                '</div>' +
+                (canGoHigher
+                    ? '<div class="toefl-coach-split-col toefl-coach-split-aside">' +
+                        '<div class="toefl-coach-aside-title">더 높이 가볼까요?</div>' +
+                        '<div class="toefl-coach-aside-body"><strong>다음 목표</strong>를 정해 한 번 더 도전!</div>' +
+                        '<div class="toefl-coach-split-foot">' + moreBtn + '</div>' +
+                      '</div>'
+                    : '') +
             '</div>';
+        return;
+    }
+
+    // ── 다음 목표를 향해 가는 중 (세부 남은 항목은 목표 현황에서) ──
+    if (prog.step === 'chasing_next') {
+        var wo = toeflWish.overall;
+        var curOv = toeflLatestScore('overall');
+        var leftOv = (curOv != null) ? Math.round((wo - curOv) * 10) / 10 : null;
+        // Overall이 아직 남았으면 원래 문구("N 남았어요"), Overall은 넘고 섹션만 남았으면 대체 문구
+        var title3 = (leftOv != null && leftOv > 0)
+            ? '🎯 다음 목표 ' + wo.toFixed(1) + '까지 ' + leftOv.toFixed(1) + ' 남았어요'
+            : '🎯 다음 목표를 향해 가는 중';
+        var hasSecWish = toeflGoalItems(toeflWish).length > 1;
+        var secHint = hasSecWish
+            ? ' <span class="toefl-coach-hint">남은 항목은 아래 <strong>목표 현황</strong>에서 확인하세요.</span>'
+            : '';
+        el.innerHTML = buildCoachBox('info',
+            title3,
+            // 신청 때 이미 넘긴 커트라인은 축하하지 않고 사실만 적는다
+            (prog.earned ? '커트라인은 이미 넘었어요. ' : '커트라인은 신청 때 이미 넘으셨어요. ') +
+            '이제 스스로 세운 목표를 향해 가는 중이에요. ' + buildToeflGoNext() +
+            secHint +
+            '<div class="toefl-wish-editline">' + wishEditBtn + '</div>',
+            null);
+        return;
+    }
+
+    // ── 신청 때 이미 넘긴 커트라인뿐이고 다음 목표가 없음 → 축하 없이 목표 정하기 권유 ──
+    if (prog.step === 'suggest') {
+        el.innerHTML = buildCoachBox('info',
+            '더 높이 가볼까요?',
+            (prog.reached.kind === 'cutoff' ? '커트라인은' : '목표는') +
+            ' 신청 때 이미 넘으셨어요. <strong>다음 목표</strong>를 정하면 남은 거리를 보여드려요.',
+            wishSetBtn);
         return;
     }
 
@@ -289,7 +336,10 @@ function renderToeflCoach() {
     var nextBtn = '<button class="toefl-coach-btn toefl-coach-add" onclick="openToeflExamModal()">' +
         '<i class="fa-solid fa-plus"></i> 등록한 시험 추가하기</button>';
     var nextExam = getToeflUpcomingExams && getToeflUpcomingExams().length ? getToeflUpcomingExams()[0] : null;
-    var goNext = buildToeflGoNext();
+    // 커트라인 없이 스스로 세운 목표만 있는 학생은 여기서 그 목표를 고칠 수 있다
+    var ownGoalEdit = (!hasCut && toeflHasGoal(toeflWish))
+        ? '<div class="toefl-wish-editline">' + wishEditBtn + '</div>' : '';
+    var goNext = buildToeflGoNext() + ownGoalEdit;
     var goAction = nextExam ? null : nextBtn;
 
     // ── 커트라인 부분 달성: Overall 커트라인은 넘었고 섹션 커트라인만 남은 상태 ──
@@ -410,7 +460,7 @@ function renderToeflGoalStatus() {
 
     var groups = '';
     if (hasCutoff) groups += buildToeflGoalGroup('커트라인', toeflCutoff, true);
-    if (hasWish) groups += buildToeflGoalGroup('다음 목표', toeflWish, false);
+    if (hasWish) groups += buildToeflGoalGroup(toeflWishLabel(), toeflWish, false);
 
     el.innerHTML =
         '<div class="toefl-goalstatus">' +
@@ -685,7 +735,7 @@ function renderToeflChart() {
     if (toeflWishOverallValid()) {
         annotations.wishLine = hlineFn(toeflWish.overall,
             'rgba(217, 164, 65, 0.7)', '#c1962f',
-            '다음 목표 ' + toeflWish.overall.toFixed(1), 'end');
+            toeflWishLabel() + ' ' + toeflWish.overall.toFixed(1), 'end');
     }
 
     // 섹션 강조: 체크리스트에서 누른 섹션의 목표선을 그 섹션 색으로 잠깐 표시 (좌측 끝에 볼드 제목)
@@ -706,7 +756,7 @@ function renderToeflChart() {
     if (toeflChartInstance) { toeflChartInstance.destroy(); }
 
     // 축하: 그룹(Overall+섹션 전부) 완성 시. 다차원이라 "처음 도달한 점"이 아니라 최근 Overall 점 위에.
-    // 단, "지금 활성 목표"만 축하한다 — 다음 목표를 이미 세웠으면 커트라인 폭죽은 띄우지 않는다.
+    // 단, "수강 중에 넘긴 목표"만 축하한다 — 다음 목표를 좇는 동안이나 신청 때 이미 넘긴 목표에는 폭죽을 띄우지 않는다.
     // (커트라인 선을 연하게 물러나게 한 것과 일관: 다음 목표를 좇는 동안엔 커트라인은 지난 일)
     var lastOverallIdx = -1;
     for (var li = overallData.length - 1; li >= 0; li--) {
@@ -714,12 +764,10 @@ function renderToeflChart() {
     }
     var celebrateIdx = -1;
     toeflCelebrateText = '🎉 축하해요!';
-    if (toeflWishOverallValid() && toeflGoalMet(toeflWish)) {
+    var celProg = toeflProgress();
+    if ((celProg.step === 'celebrate' || celProg.step === 'finish') && celProg.reached && celProg.earned) {
         celebrateIdx = lastOverallIdx;
-        toeflCelebrateText = '🎉 다음 목표 달성!';
-    } else if (!toeflWishOverallValid() && toeflHasGoal(toeflCutoff) && toeflGoalMet(toeflCutoff)) {
-        celebrateIdx = lastOverallIdx;
-        toeflCelebrateText = '🎉 축하해요!';
+        if (celProg.reached.kind === 'wish') toeflCelebrateText = '🎉 ' + toeflWishLabel() + ' 달성!';
     }
     toeflCelebrateIdx = celebrateIdx;
 
@@ -1088,7 +1136,12 @@ function openToeflWishModal() {
     });
     fields.innerHTML = html;
 
-    if (removeBtn) removeBtn.style.display = toeflHasGoal(toeflWish) ? '' : 'none';
+    // 커트라인이 없는 학생은 이 목표가 하나뿐인 목표라서 지우기 버튼을 숨긴다
+    if (removeBtn) removeBtn.style.display = (toeflHasGoal(toeflWish) && toeflHasGoal(toeflCutoff)) ? '' : 'none';
+    var notice = document.getElementById('toeflWishNotice');
+    if (notice) notice.innerHTML = (toeflHasGoal(toeflCutoff) ? '커트라인은 이미 넘으셨어요. ' : '') +
+        '더 높이 가고 싶은 <strong>다음 목표</strong>를 정해보세요. ' +
+        'Overall은 필수, 특정 섹션도 함께 걸 수 있어요. 언제든 다시 바꿀 수 있어요.';
     overlay.classList.add('show');
 }
 
@@ -1124,6 +1177,9 @@ async function submitToeflWish() {
     try {
         var ok = await supabaseUpdate('applications', 'id=eq.' + mpUser.applicationId, payload);
         if (!ok) { alert('저장에 실패했습니다.'); return; }
+        // 이미 넘긴 목표가 있는 학생이 다음 목표를 정했다 = "더 할래요"
+        if (toeflProgress().reached && toeflGoalChoice !== 'continue') await saveToeflGoalChoice('continue');
+        if (toeflApp) for (var pk in payload) toeflApp[pk] = payload[pk];
         toeflWish = {};
         _setGoalVal(toeflWish, 'overall', payload.target_wish_new);
         _setGoalVal(toeflWish, 'reading', payload.target_wish_reading);
@@ -1141,6 +1197,33 @@ async function submitToeflWish() {
     }
 }
 
+/** 학생이 고른 답(더 할래요 / 마무리)을 신청서에 남긴다. 실패해도 화면은 고른 대로 보여준다. */
+async function saveToeflGoalChoice(choice) {
+    toeflGoalChoice = choice;
+    try {
+        var body = {};
+        body[TOEFL_CHOICE_COL] = choice;
+        var ok = await supabaseUpdate('applications', 'id=eq.' + mpUser.applicationId, body);
+        if (!ok) console.warn('⚠️ [TOEFL] 고른 답 저장 실패:', choice);
+        return !!ok;
+    } catch (err) {
+        console.warn('⚠️ [TOEFL] 고른 답 저장 실패:', err);
+        return false;
+    }
+}
+
+/** "여기서 마무리할게요" */
+async function chooseToeflFinish() {
+    if (!mpUser || !mpUser.applicationId) return;
+    if (!confirm('여기서 마무리할까요?\n나중에 마음이 바뀌면 다시 도전할 수 있어요.')) return;
+    var btn = document.getElementById('toeflFinishBtn');
+    if (btn) btn.disabled = true;
+    var prev = toeflGoalChoice;
+    var ok = await saveToeflGoalChoice('finish');
+    if (!ok) { toeflGoalChoice = prev; alert('저장에 실패했습니다. 잠시 후 다시 시도해주세요.'); }
+    renderToeflSection();
+}
+
 async function removeToeflWish() {
     if (!mpUser || !mpUser.applicationId) return;
     if (!confirm('다음 목표를 지울까요? (Overall·섹션 전부)')) return;
@@ -1150,6 +1233,8 @@ async function removeToeflWish() {
             target_wish_writing: null, target_wish_speaking: null
         });
         if (!ok) { alert('삭제에 실패했습니다.'); return; }
+        if (toeflApp) ['target_wish_new', 'target_wish_reading', 'target_wish_listening', 'target_wish_writing', 'target_wish_speaking']
+            .forEach(function(c) { toeflApp[c] = null; });
         toeflWish = {};
         toeflHiliteMetric = null;
         closeToeflWishModal();

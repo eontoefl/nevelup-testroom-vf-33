@@ -152,24 +152,28 @@ async function loadExtensionReportData(user) {
     try {
         var scores = await supabaseSelect(
             'toefl_actual_scores',
-            'user_id=eq.' + user.id + '&order=test_date.desc&limit=1&select=overall,test_date'
+            'user_id=eq.' + user.id + '&order=test_date.desc&limit=1&select=overall,reading,listening,writing,speaking,test_date'
         ) || [];
         if (scores[0] && scores[0].overall != null) {
             result.lastExam = Number(scores[0].overall);
             result.lastExamDate = scores[0].test_date || null;
+            result.lastExamAll = scores[0];
         }
     } catch (e) { console.warn('[Ext] 시험 점수 로드 실패:', e); }
 
-    // 4) 목표 총점
+    // 4) 목표 총점 = 지금 목표 (규칙은 js/target-goal.js 한 곳. 커트라인을 넘겼으면 다음 목표가 지금 목표다)
     try {
         if (user.applicationId) {
             var apps = await supabaseSelect(
                 'applications',
-                'id=eq.' + user.applicationId + '&select=target_cutoff_new,no_target_score&limit=1'
+                'id=eq.' + user.applicationId + '&select=no_target_score,target_cutoff_new,target_reading_new,target_listening_new,' +
+                'target_writing_new,target_speaking_new,target_wish_new,has_toefl_score,score_total_new,score_total_old,' +
+                'score_reading_new,score_listening_new,score_writing_new,score_speaking_new&limit=1'
             ) || [];
-            if (apps[0] && !apps[0].no_target_score && apps[0].target_cutoff_new != null) {
-                var t = parseFloat(apps[0].target_cutoff_new);
-                if (!isNaN(t)) result.target = t;
+            if (apps[0]) {
+                // 인증 시험 성적이 있으면 그 성적으로, 없으면 신청 당시 점수로 판정한다
+                var nowGoal = targetGoal(apps[0], result.lastExamAll || null).now;
+                if (nowGoal && nowGoal.total != null) result.target = nowGoal.total;
             }
         }
     } catch (e) { console.warn('[Ext] 목표 로드 실패:', e); }
