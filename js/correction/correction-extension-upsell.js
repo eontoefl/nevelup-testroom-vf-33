@@ -148,16 +148,18 @@ async function loadExtensionReportData(user) {
     // 2) 상승 곡선 여부 (선형 기울기 > 0)
     result.rising = _ext_isRising(result.points);
 
-    // 3) 최근 인증 시험 총점 + 날짜
+    // 3) 인증 시험 성적 전부(날짜순) + 최근 시험 총점·날짜
+    var allExams = [];
     try {
-        var scores = await supabaseSelect(
+        allExams = await supabaseSelect(
             'toefl_actual_scores',
-            'user_id=eq.' + user.id + '&order=test_date.desc&limit=1&select=overall,reading,listening,writing,speaking,test_date'
+            'user_id=eq.' + user.id + '&order=test_date.asc&select=overall,reading,listening,writing,speaking,test_date'
         ) || [];
-        if (scores[0] && scores[0].overall != null) {
-            result.lastExam = Number(scores[0].overall);
-            result.lastExamDate = scores[0].test_date || null;
-            result.lastExamAll = scores[0];
+        var lastS = allExams.length ? allExams[allExams.length - 1] : null;
+        if (lastS && lastS.overall != null) {
+            result.lastExam = Number(lastS.overall);
+            result.lastExamDate = lastS.test_date || null;
+            result.lastExamAll = lastS;
         }
     } catch (e) { console.warn('[Ext] 시험 점수 로드 실패:', e); }
 
@@ -171,8 +173,10 @@ async function loadExtensionReportData(user) {
                 'score_reading_new,score_listening_new,score_writing_new,score_speaking_new&limit=1'
             ) || [];
             if (apps[0]) {
-                // 인증 시험 성적이 있으면 그 성적으로, 없으면 신청 당시 점수로 판정한다
-                var nowGoal = targetGoal(apps[0], result.lastExamAll || null).now;
+                // 인증 시험 성적이 있으면 그 성적들로(한 번이라도 넘긴 목표는 달성), 없으면 신청 당시 점수로 판정한다
+                var nowGoal = allExams.length
+                    ? targetGoal.progress(apps[0], allExams, null).cur.now
+                    : targetGoal(apps[0]).now;
                 if (nowGoal && nowGoal.total != null) result.target = nowGoal.total;
             }
         }

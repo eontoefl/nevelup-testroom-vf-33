@@ -71,12 +71,6 @@ function toeflItemMet(item) {
     var cur = toeflLatestScore(item.key);
     return cur != null && cur >= item.value;
 }
-/** 목표의 모든 항목(Overall + 걸린 섹션)이 충족됐는가 */
-function toeflGoalMet(goal) {
-    var items = toeflGoalItems(goal);
-    if (!items.length) return false;
-    return items.every(toeflItemMet);
-}
 /** 다음목표 Overall이 유효한지 (설정됐고 커트라인 Overall보다 높음) */
 function toeflWishOverallValid() {
     if (toeflWish.overall == null) return false;
@@ -86,12 +80,19 @@ function toeflWishOverallValid() {
 
 /** 수강 중 흐름: 지금 어느 단계인가 (규칙은 js/target-goal.js 의 targetGoal.progress 한 곳) */
 function toeflProgress() {
-    var latest = null;
-    if (toeflScores.length) {
-        latest = {};
-        TOEFL_METRICS.forEach(function(m) { latest[m.key] = toeflLatestScore(m.key); });
+    return targetGoal.progress(toeflApp || {}, toeflSortedScores(), toeflGoalChoice);
+}
+/** 성적을 날짜순으로 (목표 판정의 시험 번호 hitBy 는 이 순서의 위치) */
+function toeflSortedScores() {
+    return toeflScores.slice().sort(function(a, b) { return new Date(a.test_date) - new Date(b.test_date); });
+}
+/** 그 목표(커트라인/다음 목표)를 한 번이라도 넘긴 시험 중 마지막 시험 한 줄. 못 넘었으면 null */
+function toeflGoalHit(kind) {
+    var goals = toeflProgress().cur.goals;
+    for (var i = 0; i < goals.length; i++) {
+        if (goals[i].kind === kind && goals[i].met && goals[i].hitBy != null) return toeflSortedScores()[goals[i].hitBy] || null;
     }
-    return targetGoal.progress(toeflApp || {}, latest, toeflGoalChoice);
+    return null;
 }
 /** 학생이 정한 목표의 이름: 커트라인이 있으면 "다음 목표", 없으면 그냥 "목표" */
 function toeflWishLabel() { return toeflHasGoal(toeflCutoff) ? '다음 목표' : '목표'; }
@@ -514,10 +515,14 @@ function buildToeflGoalGroup(label, goal, isCutoff) {
           '<span class="toefl-goal-tipbox">지원하는 학교·기관이 공식적으로 요구하는 최소 점수예요. 내가 받고 싶은 점수가 아니라 반드시 넘어야 하는 선입니다. 더 높은 도전은 [다음 목표]에서 세워요.</span>' +
           '</span>'
         : '';
+    // 한 번이라도 모든 조건을 넘긴 시험이 있으면 달성. 그 뒤 점수가 내려가도 그 시험 기준으로 보여준다
+    var hit = toeflGoalHit(isCutoff ? 'cutoff' : 'wish');
+    var hitDate = hit ? parseToeflDate(hit.test_date) : null;
     var rows = toeflGoalItems(goal).map(function(it) {
-        var cur = toeflLatestScore(it.key);
-        var met = cur != null && cur >= it.value;
-        var curStr = (cur == null) ? '기록 없음' : cur.toFixed(1);
+        var cur = hit ? Number(hit[it.key]) : toeflLatestScore(it.key);
+        var met = hit ? true : (cur != null && cur >= it.value);
+        var curStr = hit ? (hitDate ? (hitDate.getMonth() + 1) + '/' + hitDate.getDate() + ' 시험 ' : '') + cur.toFixed(1) + ' · 달성'
+            : (cur == null) ? '기록 없음' : '현재 ' + cur.toFixed(1);
         var gap = (cur != null && !met) ? ' · ' + (Math.round((it.value - cur) * 10) / 10).toFixed(1) + '점 더' : '';
         var clickable = (it.key !== 'overall');   // 섹션만 클릭 강조
         var active = (toeflHiliteMetric === it.key) ? ' toefl-goal-row-active' : '';
@@ -526,7 +531,7 @@ function buildToeflGoalGroup(label, goal, isCutoff) {
             '<span class="toefl-goal-check">' + (met ? '✅' : '⬜') + '</span>' +
             '<span class="toefl-goal-metric" style="color:' + it.color + '">' + it.label + '</span>' +
             '<span class="toefl-goal-val">' + it.value.toFixed(1) + '</span>' +
-            '<span class="toefl-goal-cur">현재 ' + curStr + gap + '</span>' +
+            '<span class="toefl-goal-cur">' + curStr + gap + '</span>' +
             (clickable ? '<i class="fa-solid fa-chart-line toefl-goal-eye"></i>' : '') +
         '</div>';
     }).join('');
@@ -760,7 +765,7 @@ function renderToeflChart() {
     // Overall 목표선: 커트라인(빨강) + 다음목표(금색). 섹션은 선으로 안 그림.
     // 커트라인은 이미 넘겼으면 배경으로 물러나게(얇고 연하게) 처리 — 초점은 다음 목표로.
     if (toeflCutoff.overall != null) {
-        var cutoffCleared = toeflHasGoal(toeflCutoff) && toeflGoalMet(toeflCutoff);
+        var cutoffCleared = toeflHasGoal(toeflCutoff) && !!toeflGoalHit('cutoff');
         annotations.cutoffLine = cutoffCleared
             ? hlineFn(toeflCutoff.overall,
                 'rgba(226, 122, 122, 0.22)', 'rgba(192, 83, 58, 0.5)',
@@ -804,7 +809,9 @@ function renderToeflChart() {
     toeflCelebrateText = '🎉 축하해요!';
     var celProg = toeflProgress();
     if ((celProg.step === 'celebrate' || celProg.step === 'finish') && celProg.reached && celProg.earned) {
-        celebrateIdx = lastOverallIdx;
+        // 목표를 넘긴 시험 점 위에 (그 뒤 점수가 내려갔어도 달성한 시험에)
+        celebrateIdx = (celProg.reached.hitBy != null && examIndices[celProg.reached.hitBy] != null)
+            ? examIndices[celProg.reached.hitBy] : lastOverallIdx;
         if (celProg.reached.kind === 'wish') toeflCelebrateText = '🎉 ' + toeflWishLabel() + ' 달성!';
     }
     toeflCelebrateIdx = celebrateIdx;
