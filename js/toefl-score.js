@@ -277,6 +277,28 @@ function renderToeflCoach() {
         var moreBtn = '<button class="toefl-coach-btn" onclick="openToeflWishModal()">' +
             '<i class="fa-solid fa-bullseye"></i> 더 할래요</button>';
         var canGoHigher = _toeflWishFloor('overall') < 6.0;   // 이미 6.0이면 더 높은 목표가 없다
+        // 신청 때 다음 목표를 이미 적어 둔 학생: 다시 "목표를 정해보라"고 하지 않고 그 목표로 계속 갈지 묻는다
+        var nextGoal = prog.cur.now;
+        if (nextGoal && nextGoal.kind === 'wish') {
+            var curOvN = toeflLatestScore('overall');
+            var leftN = (curOvN != null) ? Math.round((nextGoal.total - curOvN) * 10) / 10 : null;
+            moreBtn = '<button class="toefl-coach-btn" onclick="chooseToeflContinue()">' +
+                '<i class="fa-solid fa-bullseye"></i> 계속 갈래요</button>';
+            el.innerHTML =
+                '<div class="toefl-coach toefl-coach-success toefl-coach-split">' +
+                    '<div class="toefl-coach-split-col toefl-coach-split-main">' +
+                        '<div class="toefl-coach-title">' + doneTitle + '</div>' +
+                        '<div class="toefl-coach-body">정말 고생하셨어요. 여기서 마무리할지, 정해 두신 목표까지 갈지 골라주세요.</div>' +
+                        '<div class="toefl-coach-split-foot">' + finishBtn + '</div>' +
+                    '</div>' +
+                    '<div class="toefl-coach-split-col toefl-coach-split-aside">' +
+                        '<div class="toefl-coach-aside-title">' + toeflWishLabel() + ' ' + nextGoal.total.toFixed(1) + '까지</div>' +
+                        '<div class="toefl-coach-aside-body">' + ((leftN != null && leftN > 0) ? '<strong>' + leftN.toFixed(1) + '</strong> 남았어요. ' : '') + '이대로 이어가요!</div>' +
+                        '<div class="toefl-coach-split-foot">' + moreBtn + '</div>' +
+                    '</div>' +
+                '</div>';
+            return;
+        }
         el.innerHTML =
             '<div class="toefl-coach toefl-coach-success toefl-coach-split">' +
                 '<div class="toefl-coach-split-col toefl-coach-split-main">' +
@@ -322,6 +344,13 @@ function renderToeflCoach() {
 
     // ── 신청 때 이미 넘긴 커트라인뿐이고 다음 목표가 없음 → 축하 없이 목표 정하기 권유 ──
     if (prog.step === 'suggest') {
+        if (_toeflWishFloor('overall') >= 6.0) {   // 이미 최고 점수라 더 높은 목표가 없다
+            el.innerHTML = buildCoachBox('info',
+                '최고 점수예요',
+                (prog.reached.kind === 'cutoff' ? '커트라인은' : '목표는') + ' 신청 때 이미 넘으셨고, Overall 6.0은 더 올릴 수 없는 최고 점수예요.',
+                null);
+            return;
+        }
         el.innerHTML = buildCoachBox('info',
             '더 높이 가볼까요?',
             (prog.reached.kind === 'cutoff' ? '커트라인은' : '목표는') +
@@ -350,6 +379,15 @@ function renderToeflCoach() {
         var remainCut = toeflGoalItems(toeflCutoff).filter(function(it) {
             return it.key !== 'overall' && !toeflItemMet(it);
         });
+        // 남은 영역이 전부 점수 기록이 없는 경우: "올리면"이 아니라 점수 확인이 먼저다
+        if (remainCut.length > 0 && remainCut.every(function(it) { return toeflLatestScore(it.key) == null; })) {
+            el.innerHTML = buildCoachBox('info',
+                '🎯 영역별 점수 확인이 필요해요',
+                'Overall은 이미 넘었어요! 커트라인에 걸린 <strong>' + remainCut.map(function(it) { return it.label; }).join(', ') +
+                '</strong> 점수가 기록에 없어요. 성적표를 카톡으로 보내주시면 확인해드릴게요.',
+                goAction);
+            return;
+        }
         if (remainCut.length > 0) {
             var remainStr = remainCut.map(function(it) {
                 var cur = toeflLatestScore(it.key);
@@ -1116,7 +1154,7 @@ function openToeflWishModal() {
 
         if (isOverall) {
             html += '<div class="toefl-field">' +
-                '<label>다음 목표 Overall <span class="toefl-field-req">필수</span></label>' +
+                '<label>' + toeflWishLabel() + ' Overall <span class="toefl-field-req">필수</span></label>' +
                 '<select id="toeflWish_overall">' + _toeflOptionsHtml(floor, existing) + '</select>' +
                 '</div>';
         } else {
@@ -1140,7 +1178,7 @@ function openToeflWishModal() {
     if (removeBtn) removeBtn.style.display = (toeflHasGoal(toeflWish) && toeflHasGoal(toeflCutoff)) ? '' : 'none';
     var notice = document.getElementById('toeflWishNotice');
     if (notice) notice.innerHTML = (toeflHasGoal(toeflCutoff) ? '커트라인은 이미 넘으셨어요. ' : '') +
-        '더 높이 가고 싶은 <strong>다음 목표</strong>를 정해보세요. ' +
+        '더 높이 가고 싶은 <strong>' + toeflWishLabel() + '</strong>를 정해보세요. ' +
         'Overall은 필수, 특정 섹션도 함께 걸 수 있어요. 언제든 다시 바꿀 수 있어요.';
     overlay.classList.add('show');
 }
@@ -1210,6 +1248,15 @@ async function saveToeflGoalChoice(choice) {
         console.warn('⚠️ [TOEFL] 고른 답 저장 실패:', err);
         return false;
     }
+}
+
+/** "계속 갈래요": 이미 정해 둔 다음 목표로 계속 간다 (목표를 새로 정하는 창은 안 띄운다) */
+async function chooseToeflContinue() {
+    if (!mpUser || !mpUser.applicationId) return;
+    var prev = toeflGoalChoice;
+    var ok = await saveToeflGoalChoice('continue');
+    if (!ok) { toeflGoalChoice = prev; alert('저장에 실패했습니다. 잠시 후 다시 시도해주세요.'); }
+    renderToeflSection();
 }
 
 /** "여기서 마무리할게요" */
