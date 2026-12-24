@@ -16,7 +16,7 @@
  */
 
 // ── 상수 ──
-var EXT_KAKAO_URL = 'https://pf.kakao.com/_FWxcZC';
+var EXT_KAKAO_URL = 'https://pf.kakao.com/_FWxcZC/chat';
 var EXT_PRICE_TEXT = '200,000원';
 var EXT_AGREEMENT_TEXT = '기존 첨삭과 동일한 조건·규정으로 진행되는 것에 동의합니다.';
 var EXT_DEPOSIT_LINE = '국민은행 545601-01-233970 (황경민(이온))';
