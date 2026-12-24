@@ -539,6 +539,28 @@ function pauseAdjustedYmd(ymd, pauses) {
     return v;
 }
 
+/**
+ * 달력 날짜 'YYYY-MM-DD' 가 정지 중인 날인가 — 마이페이지 마감 연장 안내에서 그 날의 줄을 빼는 데 쓴다(계약 4-18).
+ *   취소된 정지는 보지 않는다. 무기한(shift_days 빈) = paused_from 이후 모두,
+ *   재개일이 정해진 정지 = paused_from ≤ 날 < paused_from + shift_days(일정 표가 날짜를 미는 값과 같은 값, resume_on 아님).
+ *   이력이 깨졌거나 날짜 글자가 아니면 false(거르지 않음). 기록은 읽기만 한다.
+ */
+function isPausedDayYmd(ymd, pauses) {
+    if (typeof ymd !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return false;
+    var live = normalizePauses(pauses).filter(function (e) { return e.status !== 'canceled'; });
+    for (var i = 0; i < live.length; i++) {
+        var e = live[i];
+        if (ymd < e.paused_from) continue;
+        if (e.shift_days == null || e.shift_days === '') return true;
+        var n = Number(e.shift_days);
+        if (!isFinite(n) || n <= 0) continue;
+        var end = null;
+        try { end = addDaysYmd(e.paused_from, n); } catch (err) { end = null; }
+        if (end && ymd < end) return true;
+    }
+    return false;
+}
+
 /** 시작일~today 사이에 정지로 멈춰 있던 날수 (경과일·주차 계산에서 뺀다) */
 function pausedDaysUntil(pauses, todayYmd) {
     var list = normalizePauses(pauses).filter(function (e) { return e.status !== 'canceled'; });

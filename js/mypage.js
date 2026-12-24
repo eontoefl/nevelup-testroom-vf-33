@@ -149,6 +149,9 @@ function renderDeadlineExtensionBanner() {
         let extDeadline = getTaskDeadline(ext.original_date, tz);
         extDeadline = new Date(extDeadline.getTime() + (ext.extra_days || 1) * 24 * 60 * 60 * 1000);
 
+        // 정지 중인 날의 과제는 안내에서 뺀다(계약 4-18) — 일정 표와 같은 정지 이력(mpUser.challengePauses). 연장 기록은 그대로.
+        if (typeof isPausedDayYmd === 'function' && isPausedDayYmd(ext.original_date, mpUser.challengePauses)) return;
+
         if (now < extDeadline) {
             activeExtensions.push({
                 originalDate: origDate,
