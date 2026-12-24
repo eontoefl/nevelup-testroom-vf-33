@@ -128,6 +128,9 @@ function renderDeadlineExtensionBanner() {
     const existing = document.getElementById('deadlineExtensionBanner');
     if (existing) existing.remove();
 
+    // 오늘 정지 중이면 어느 날의 과제도 새로 풀 수 없다(task-router.js) → "할 수 있어요" 안내를 띄우지 않는다. 연장 기록은 그대로(대표 결정 2026-12-24).
+    if (typeof isChallengePausedNow === 'function' && isChallengePausedNow(mpUser)) return;
+
     // 데이터 없으면 아무것도 안 함 (DOM에 빈 요소 남기지 않음)
     const exts = mpUser.deadlineExtensions || [];
     if (exts.length === 0 || !mpUser.startDate) {
